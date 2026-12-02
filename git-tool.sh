@@ -860,10 +860,13 @@ EOF
   # STAGE & COMMIT - Full-width Long Path + Bottom Preview
   # ============================================================================
   *"Stage & Commit"*)
+    HUNK_STAGE_HINT=$(tr_text \
+      "Hunk keys (no Enter): y=stage, n=skip, q=finish, a=stage rest, d=skip rest, ?=help" \
+      "Tombol hunk (tanpa Enter): y=stage, n=lewati, q=selesai, a=stage sisa, d=lewati sisa, ?=bantuan")
     STAGE_HEADER=$(printf "%s\n%s\n%s\n%s\n%s" \
       "$(hint_2col "TAB" "$(tr_text "Toggle select file" "Tandai / Pilih file")" "CTRL-A" "$(tr_text "Select all files" "Pilih semua file")")" \
       "$(hint_2col "ENTER" "$(tr_text "Stage & Commit" "Stage & Commit")" "CTRL-D" "$(tr_text "Deselect all" "Batal pilih semua")")" \
-      "$(hint_2col "CTRL-H" "$(tr_text "Stage hunks of current file" "Stage hunk file saat ini")" "CTRL-R" "$(tr_text "Unstage all files" "Unstage semua file")")" \
+      "$(hint_2col "CTRL-H" "$(tr_text "Review hunks (y=stage, n=skip, q=done)" "Tinjau hunk (y=stage, n=lewati, q=selesai)")" "CTRL-R" "$(tr_text "Unstage all files" "Unstage semua file")")" \
       "$(hint_2col "ESC" "$(tr_text "Cancel & return" "Batal & kembali")" "" "")" \
       "$(hint_divider)")
 
@@ -887,7 +890,7 @@ EOF
       --bind "ctrl-a:select-all" \
       --bind "ctrl-d:deselect-all" \
       --bind "ctrl-r:execute(git reset)+reload(git status --short | awk '{ status = substr(\$0, 1, 2); path = substr(\$0, 4); staged = substr(status, 1, 1) != \" \" && substr(status, 1, 1) != \"?\"; unstaged = substr(status, 2, 1) != \" \" || status == \"??\"; marker = \"\"; if (staged) marker = \"[STAGED]\"; if (unstaged) marker = marker (marker ? \" \" : \"\") \"[UNSTAGED]\"; print status \"\\t\" marker \"\\t\" path }')" \
-      --bind "ctrl-h:execute(path=\$(printf '%s\n' {3..} | sed 's/^.* -> //'); if [ {1} = '??' ]; then git add -N -- \"\$path\" && git add -p -- \"\$path\"; else git add -p -- \"\$path\"; fi)+reload(git status --short | awk '{ status = substr(\$0, 1, 2); path = substr(\$0, 4); staged = substr(status, 1, 1) != \" \" && substr(status, 1, 1) != \"?\"; unstaged = substr(status, 2, 1) != \" \" || status == \"??\"; marker = \"\"; if (staged) marker = \"[STAGED]\"; if (unstaged) marker = marker (marker ? \" \" : \"\") \"[UNSTAGED]\"; print status \"\\t\" marker \"\\t\" path }')" \
+      --bind "ctrl-h:execute(printf '%s\n\n' \"$HUNK_STAGE_HINT\" >/dev/tty; path=\$(printf '%s\n' {3..} | sed 's/^.* -> //'); if [ {1} = '??' ]; then git add -N -- \"\$path\" && GIT_PAGER=cat git -c core.pager=cat -c interactive.diffFilter=cat -c interactive.singlekey=true add -p -- \"\$path\" </dev/tty >/dev/tty 2>&1; else GIT_PAGER=cat git -c core.pager=cat -c interactive.diffFilter=cat -c interactive.singlekey=true add -p -- \"\$path\" </dev/tty >/dev/tty 2>&1; fi)+reload(git status --short | awk '{ status = substr(\$0, 1, 2); path = substr(\$0, 4); staged = substr(status, 1, 1) != \" \" && substr(status, 1, 1) != \"?\"; unstaged = substr(status, 2, 1) != \" \" || status == \"??\"; marker = \"\"; if (staged) marker = \"[STAGED]\"; if (unstaged) marker = marker (marker ? \" \" : \"\") \"[UNSTAGED]\"; print status \"\\t\" marker \"\\t\" path }')" \
       --preview "
         line=\$(printf '%s\n' {})
         status=\$(printf '%s\n' \"\$line\" | cut -f1)
