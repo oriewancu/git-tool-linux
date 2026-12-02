@@ -251,6 +251,32 @@ msg_warn() { echo -e "\n  ${C_AMBER}${C_BOLD}${IC_WARN}  $1${C_RESET}"; }
 msg_err()  { echo -e "\n  ${C_RED}${C_BOLD}${IC_ERR}  $1${C_RESET}"; }
 msg_info() { echo -e "\n  ${C_SKY}${IC_SYNC}  $1${C_RESET}"; }
 
+run_with_progress() {
+  local label="$1"
+  shift
+  local output_file spinner_index=0 status pid
+  local -a spinner=('|' '/' '-' '\')
+
+  output_file=$(mktemp) || {
+    msg_err "$(tr_text "Could not create temporary output file." "Tidak dapat membuat file output sementara.")"
+    return 1
+  }
+
+  "$@" >"$output_file" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    printf '\r  %s %s %s' "$IC_SYNC" "$label" "${spinner[spinner_index]}"
+    spinner_index=$(((spinner_index + 1) % ${#spinner[@]}))
+    sleep 0.12
+  done
+  wait "$pid"
+  status=$?
+  printf '\r\033[K'
+  cat "$output_file"
+  rm -f -- "$output_file"
+  return "$status"
+}
+
 is_dirty() {
   ! git diff --quiet || ! git diff --cached --quiet
 }
@@ -796,7 +822,7 @@ EOF
         [ -z "$REMOTE_NAME" ] && continue
 
         msg_info "$(tr_text "Syncing with" "Sinkronisasi dengan") $REMOTE_NAME..."
-        git fetch "$REMOTE_NAME" --prune &>/dev/null
+        run_with_progress "$(tr_text "Refreshing branches from $REMOTE_NAME..." "Memperbarui branch dari $REMOTE_NAME...")" git fetch "$REMOTE_NAME" --prune
 
         BULK_REM_HEADER=$(printf "%s\n%s\n%s" \
           "$(hint_2col "TAB" "$(tr_text "Select branch" "Tandai branch")" "CTRL-A" "$(tr_text "Select all" "Pilih semua")")" \
@@ -819,9 +845,9 @@ EOF
           read -r confirm_del
           if [[ "$confirm_del" =~ ^[Yy]$ ]]; then
             for br in $BRANCHES_TO_DELETE; do
-              git push "$REMOTE_NAME" --delete "$br"
+              run_with_progress "$(tr_text "Deleting remote branch $br..." "Menghapus branch remote $br...")" git push "$REMOTE_NAME" --delete "$br"
             done
-            git fetch "$REMOTE_NAME" --prune &>/dev/null
+            run_with_progress "$(tr_text "Refreshing branches from $REMOTE_NAME..." "Memperbarui branch dari $REMOTE_NAME...")" git fetch "$REMOTE_NAME" --prune
             msg_ok "$(tr_text "Remote branches cleaned up!" "Remote branch berhasil dibersihkan!")"
           fi
         fi
@@ -834,10 +860,11 @@ EOF
   # STAGE & COMMIT - Full-width Long Path + Bottom Preview
   # ============================================================================
   *"Stage & Commit"*)
-    STAGE_HEADER=$(printf "%s\n%s\n%s\n%s" \
+    STAGE_HEADER=$(printf "%s\n%s\n%s\n%s\n%s" \
       "$(hint_2col "TAB" "$(tr_text "Toggle select file" "Tandai / Pilih file")" "CTRL-A" "$(tr_text "Select all files" "Pilih semua file")")" \
       "$(hint_2col "ENTER" "$(tr_text "Stage & Commit" "Stage & Commit")" "CTRL-D" "$(tr_text "Deselect all" "Batal pilih semua")")" \
-      "$(hint_2col "CTRL-R" "$(tr_text "Unstage all files" "Unstage semua file")" "ESC" "$(tr_text "Cancel & return" "Batal & kembali")")" \
+      "$(hint_2col "CTRL-H" "$(tr_text "Stage hunks of current file" "Stage hunk file saat ini")" "CTRL-R" "$(tr_text "Unstage all files" "Unstage semua file")")" \
+      "$(hint_2col "ESC" "$(tr_text "Cancel & return" "Batal & kembali")" "" "")" \
       "$(hint_divider)")
 
     STAGE_STATUS_LIST=$(git status --short | awk '
@@ -860,11 +887,13 @@ EOF
       --bind "ctrl-a:select-all" \
       --bind "ctrl-d:deselect-all" \
       --bind "ctrl-r:execute(git reset)+reload(git status --short | awk '{ status = substr(\$0, 1, 2); path = substr(\$0, 4); staged = substr(status, 1, 1) != \" \" && substr(status, 1, 1) != \"?\"; unstaged = substr(status, 2, 1) != \" \" || status == \"??\"; marker = \"\"; if (staged) marker = \"[STAGED]\"; if (unstaged) marker = marker (marker ? \" \" : \"\") \"[UNSTAGED]\"; print status \"\\t\" marker \"\\t\" path }')" \
+      --bind "ctrl-h:execute(path=\$(printf '%s\n' {3..} | sed 's/^.* -> //'); if [ {1} = '??' ]; then git add -N -- \"\$path\" && git add -p -- \"\$path\"; else git add -p -- \"\$path\"; fi)+reload(git status --short | awk '{ status = substr(\$0, 1, 2); path = substr(\$0, 4); staged = substr(status, 1, 1) != \" \" && substr(status, 1, 1) != \"?\"; unstaged = substr(status, 2, 1) != \" \" || status == \"??\"; marker = \"\"; if (staged) marker = \"[STAGED]\"; if (unstaged) marker = marker (marker ? \" \" : \"\") \"[UNSTAGED]\"; print status \"\\t\" marker \"\\t\" path }')" \
       --preview "
         line=\$(printf '%s\n' {})
         status=\$(printf '%s\n' \"\$line\" | cut -f1)
         file=\$(printf '%s\n' \"\$line\" | cut -f3-)
         file=\${file##* -> }
+        printf 'File: %s\n\n' \"\$file\"
         if [[ \${status:0:1} != ' ' && \${status:0:1} != '?' ]]; then
           git diff --cached --color=always -- \"\$file\" | sed '1,4d'
         fi
@@ -885,27 +914,28 @@ EOF
       [ -n "$f" ] && echo -e "    ${C_GREEN}${IC_PLUS}${C_RESET}  ${C_MUTED}${marker}${C_RESET}  $f"
     done <<< "$FILES"
 
-    while IFS=$'\t' read -r _ _ f; do
+    while IFS=$'\t' read -r status _ f; do
       [ -n "$f" ] || continue
       f="${f##* -> }"
+      if [[ "$status" != "??" && "${status:0:1}" != " " && "${status:1:1}" != " " ]]; then
+        continue
+      fi
       git add -- "$f"
     done <<< "$FILES"
     msg_ok "$(tr_text "Files staged successfully." "File berhasil di-stage.")"
 
-    echo -ne "\n  ${C_SKY}${IC_EDIT}  $(tr_text "Enter commit message (leave empty to cancel): " "Masukkan pesan commit (kosongkan untuk batal): ")${C_RESET}"
-    read -r MSG
-    if [ -z "$MSG" ]; then
-      msg_warn "$(tr_text "Commit canceled. Files remain staged." "Batal Commit. File tetap dalam kondisi staged.")"
-    else
-      git commit -m "$MSG"
+    msg_info "$(tr_text "Opening your Git editor for a multiline commit message..." "Membuka editor Git untuk pesan commit beberapa baris...")"
+    if git commit; then
 
       echo -ne "\n  ${C_SKY}${IC_PUSH}  $(tr_text "Push to remote now? (y/N): " "Push ke remote sekarang? (y/N): ")${C_RESET}"
       read -r PUSH_CONFIRM
       if [[ "$PUSH_CONFIRM" =~ ^[Yy]$ ]]; then
         REMOTE=$(git remote | tui_fzf "$(tr_text "PUSH TO REMOTE" "PUSH KE REMOTE")" --height=32%)
         [ -z "$CURRENT_BRANCH" ] && CURRENT_BRANCH=$(git branch --show-current)
-        [ -n "$REMOTE" ] && git push "$REMOTE" "$CURRENT_BRANCH"
+        [ -n "$REMOTE" ] && run_with_progress "$(tr_text "Pushing changes..." "Mengirim perubahan...")" git push "$REMOTE" "$CURRENT_BRANCH"
       fi
+    else
+      msg_warn "$(tr_text "Commit did not complete successfully. Check Git output and repository status." "Commit tidak berhasil diselesaikan. Periksa output Git dan status repositori.")"
     fi
     pause_tui
     ;;
@@ -1025,7 +1055,7 @@ EOF
 
     if [ -n "$SELECTED_REMOTE" ]; then
       msg_info "$(tr_text "Syncing" "Sinkronisasi") '$CURRENT_BRANCH' -> '$SELECTED_REMOTE'..."
-      if git push -u "$SELECTED_REMOTE" "$CURRENT_BRANCH"; then
+      if run_with_progress "$(tr_text "Setting upstream..." "Mengatur upstream...")" git push -u "$SELECTED_REMOTE" "$CURRENT_BRANCH"; then
         msg_ok "$(tr_text "Branch '$CURRENT_BRANCH' is now tracking '$SELECTED_REMOTE/$CURRENT_BRANCH'." "Branch '$CURRENT_BRANCH' sekarang tracking ke '$SELECTED_REMOTE/$CURRENT_BRANCH'.")"
       else
         msg_err "$(tr_text "Failed to push / set-upstream." "Gagal melakukan push / set-upstream.")"
@@ -1058,8 +1088,11 @@ EOF
           SELECTED_REMOTE=$(git remote | tui_fzf "$(tr_text "SELECT TARGET REMOTE" "PILIH REMOTE TUJUAN")" --height=32%)
           if [ -n "$SELECTED_REMOTE" ]; then
             msg_info "$(tr_text "Pushing to" "Memulai push ke") $SELECTED_REMOTE..."
-            git push -u "$SELECTED_REMOTE" "$NEW_BRANCH_NAME"
-            msg_ok "$(tr_text "Branch '$NEW_BRANCH_NAME' synced with '$SELECTED_REMOTE'." "Branch '$NEW_BRANCH_NAME' tersinkron dengan '$SELECTED_REMOTE'.")"
+            if run_with_progress "$(tr_text "Pushing new branch..." "Mengirim branch baru...")" git push -u "$SELECTED_REMOTE" "$NEW_BRANCH_NAME"; then
+              msg_ok "$(tr_text "Branch '$NEW_BRANCH_NAME' synced with '$SELECTED_REMOTE'." "Branch '$NEW_BRANCH_NAME' tersinkron dengan '$SELECTED_REMOTE'.")"
+            else
+              msg_err "$(tr_text "Failed to push new branch." "Gagal mengirim branch baru.")"
+            fi
             pause_tui
           else
             msg_warn "$(tr_text "No remote selected; upstream not set." "Remote tidak dipilih, upstream belum di-set.")"
@@ -1148,7 +1181,7 @@ EOF
             --preview='echo "Remote : {}"; echo "URL    : $(git remote get-url {} 2>/dev/null)"')
           [ -z "$FETCH_REMOTE" ] && continue
 
-          git fetch "$FETCH_REMOTE"
+          run_with_progress "$(tr_text "Fetching from $FETCH_REMOTE..." "Mengambil perubahan dari $FETCH_REMOTE...")" git fetch "$FETCH_REMOTE"
           pause_tui
           ;;
 
@@ -1178,7 +1211,7 @@ EOF
     case "$PULL_MODE" in
       *HARD*)
         confirm "$(tr_text "HARD RESET to $REMOTE/$CURRENT_BRANCH?" "HARD RESET ke $REMOTE/$CURRENT_BRANCH?")" || continue
-        git fetch "$REMOTE" &&
+        run_with_progress "$(tr_text "Fetching from $REMOTE..." "Mengambil perubahan dari $REMOTE...")" git fetch "$REMOTE" &&
           git reset --hard "$REMOTE/$CURRENT_BRANCH"
         pause_tui
         ;;
@@ -1202,9 +1235,9 @@ EOF
         fi
 
         if [[ "$PULL_MODE" == *rebase* ]]; then
-          git pull --rebase "$REMOTE" "$CURRENT_BRANCH"
+          run_with_progress "$(tr_text "Pulling with rebase..." "Menarik perubahan dengan rebase...")" git pull --rebase "$REMOTE" "$CURRENT_BRANCH"
         else
-          git pull "$REMOTE" "$CURRENT_BRANCH"
+          run_with_progress "$(tr_text "Pulling changes..." "Menarik perubahan...")" git pull "$REMOTE" "$CURRENT_BRANCH"
         fi
         pause_tui
         ;;
@@ -1233,7 +1266,7 @@ EOF
         if [[ "$CURRENT_BRANCH" == "HEAD (detached)" ]]; then
           msg_err "$(tr_text "Cannot force push while HEAD is detached." "Tidak dapat force push saat HEAD dalam kondisi detached.")"
         elif confirm "$(tr_text "Force push '$CURRENT_BRANCH' to '$REMOTE'? This may overwrite remote history." "Force push '$CURRENT_BRANCH' ke '$REMOTE'? Ini dapat menimpa riwayat remote.")"; then
-          if git push --force-with-lease "$REMOTE" "$CURRENT_BRANCH"; then
+          if run_with_progress "$(tr_text "Force pushing changes..." "Mengirim perubahan secara paksa...")" git push --force-with-lease "$REMOTE" "$CURRENT_BRANCH"; then
             msg_ok "$(tr_text "Force push completed." "Force push berhasil.")"
           else
             msg_err "$(tr_text "Force push failed." "Force push gagal.")"
@@ -1242,9 +1275,9 @@ EOF
           msg_warn "$(tr_text "Force push canceled." "Force push dibatalkan.")"
         fi
         ;;
-      *"active branch"* | *"branch aktif"*) git push "$REMOTE" "$CURRENT_BRANCH" ;;
-      *"all branches"* | *"semua branch"*) git push "$REMOTE" --all ;;
-      *"all tags"* | *"semua tag"*) git push "$REMOTE" --tags ;;
+      *"active branch"* | *"branch aktif"*) run_with_progress "$(tr_text "Pushing branch..." "Mengirim branch...")" git push "$REMOTE" "$CURRENT_BRANCH" ;;
+      *"all branches"* | *"semua branch"*) run_with_progress "$(tr_text "Pushing all branches..." "Mengirim semua branch...")" git push "$REMOTE" --all ;;
+      *"all tags"* | *"semua tag"*) run_with_progress "$(tr_text "Pushing all tags..." "Mengirim semua tag...")" git push "$REMOTE" --tags ;;
     esac
     pause_tui
     ;;
@@ -1303,7 +1336,7 @@ EOF
             case "$TAG_ACTION" in
               *"Push tag"*)
                 REMOTE=$(git remote | tui_fzf "$(tr_text "TARGET REMOTE" "REMOTE TUJUAN")" --height=32%)
-                [ -n "$REMOTE" ] && git push "$REMOTE" "$TAG"
+                [ -n "$REMOTE" ] && run_with_progress "$(tr_text "Pushing tag $TAG..." "Mengirim tag $TAG...")" git push "$REMOTE" "$TAG"
                 ;;
               *"Delete tag"* | *"Hapus tag"*)
                 OPT=$(
@@ -1320,7 +1353,7 @@ EOF
                   *REMOTE*)
                     REMOTE=$(git remote | tui_fzf "$(tr_text "SELECT REMOTE" "PILIH REMOTE")" --height=32%)
                     if [ -n "$REMOTE" ] && confirm "$(tr_text "Delete remote tag '$TAG' on '$REMOTE'?" "Hapus tag remote '$TAG' di '$REMOTE'?")"; then
-                      git push "$REMOTE" ":refs/tags/$TAG"
+                      run_with_progress "$(tr_text "Deleting remote tag $TAG..." "Menghapus tag remote $TAG...")" git push "$REMOTE" ":refs/tags/$TAG"
                     fi
                     ;;
                 esac
@@ -1356,13 +1389,19 @@ EOF
       case "$ACTION" in
         *"Normal Fetch"* | *"Fetch Normal"*)
           msg_info "$(tr_text "Fetching from" "Fetching dari") $REMOTE..."
-          git fetch "$REMOTE"
-          msg_ok "$(tr_text "Fetch completed." "Fetch selesai.")"
+          if run_with_progress "$(tr_text "Fetching from $REMOTE..." "Mengambil perubahan dari $REMOTE...")" git fetch "$REMOTE"; then
+            msg_ok "$(tr_text "Fetch completed." "Fetch selesai.")"
+          else
+            msg_err "$(tr_text "Fetch failed." "Fetch gagal.")"
+          fi
           ;;
         *"Fetch & Prune"*)
           msg_info "$(tr_text "Fetching & Pruning from" "Fetching & Pruning dari") $REMOTE..."
-          git fetch "$REMOTE" --prune
-          msg_ok "$(tr_text "Stale remote branches on '$REMOTE' pruned from local list." "Branch mati di remote '$REMOTE' sudah dibersihkan dari list lokal.")"
+          if run_with_progress "$(tr_text "Fetching and pruning from $REMOTE..." "Mengambil perubahan dan membersihkan dari $REMOTE...")" git fetch "$REMOTE" --prune; then
+            msg_ok "$(tr_text "Stale remote branches on '$REMOTE' pruned from local list." "Branch mati di remote '$REMOTE' sudah dibersihkan dari list lokal.")"
+          else
+            msg_err "$(tr_text "Fetch and prune failed." "Fetch dan prune gagal.")"
+          fi
           ;;
         *)
           msg_warn "$(tr_text "Canceled." "Batal.")"
@@ -1494,7 +1533,7 @@ EOF
           echo -ne "\n  ${C_RED}${C_BOLD}${IC_WARN}  $(tr_text "DANGER: Delete REMOTE branch '$REMOTE_NAME/$BRANCH_NAME'? (y/N): " "BAHAYA: Hapus branch REMOTE '$REMOTE_NAME/$BRANCH_NAME'? (y/N): ")${C_RESET}"
           read -r confirm_del
           if [[ "$confirm_del" =~ ^[Yy]$ ]]; then
-            git push "$REMOTE_NAME" --delete "$BRANCH_NAME"
+            run_with_progress "$(tr_text "Deleting remote branch..." "Menghapus branch remote...")" git push "$REMOTE_NAME" --delete "$BRANCH_NAME"
             pause_tui
           else
             msg_warn "$(tr_text "Canceled." "Dibatalkan.")"
@@ -1561,8 +1600,10 @@ EOF
           }
         ' | tui_fzf "$(tr_text "COMMIT HISTORY" "RIWAYAT COMMIT") ($CURRENT_BRANCH)" \
             --height=78% \
+            "${FZF_PATH_OPTS[@]}" \
             --header="$HIST_HEADER" \
-            --preview "git show --color=always {1} | head -200"
+            --preview-window="down:60%:wrap" \
+            --preview "git show --color=always --format=fuller {1} | sed -n '1,400p'"
       )
 
       [ -z "$COMMIT_LINE" ] && break
@@ -1592,7 +1633,8 @@ EOF
           while true; do
             FILE_PATH=$(echo "$FILE_LIST" | tui_fzf_path "$(tr_text "CHANGED FILES" "FILE BERUBAH") [$COMMIT_HASH]" \
               --height=82% \
-              --preview "git diff --color=always $BASE_COMMIT $COMMIT_HASH -- {1} | sed '1,4d'")
+              --preview-window="down:60%:wrap" \
+              --preview "printf 'File: %s\\n\\n' {1}; git diff --color=always $BASE_COMMIT $COMMIT_HASH -- {1} | sed '1,4d'")
 
             [ -z "$FILE_PATH" ] && break
 
